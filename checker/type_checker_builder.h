@@ -16,6 +16,7 @@
 #define THIRD_PARTY_CEL_CPP_CHECKER_TYPE_CHECKER_BUILDER_H_
 
 #include <memory>
+#include <set>
 #include <string>
 
 #include "absl/base/nullability.h"
@@ -87,6 +88,20 @@ class TypeCheckerBuilder {
   // Adds a variable declaration that may be referenced in expressions checked
   // with the resulting type checker.
   //
+  // Adds a ProtoTypeMask (similar to a FieldMask) from the field paths that
+  // defines the visible fields for each type. A set of field paths that is
+  // the empty set defines an opaque type where the variable can be used in
+  // functions, but the fields aren't directly accessible in the CEL expression.
+  //
+  // It is an error if the variable's type is not a message type.
+  //
+  // Note: only protobuf backed struct types are supported at this time.
+  virtual absl::Status AddVariableWithTypeMask(
+      const VariableDecl& decl, std::set<std::string> field_paths) = 0;
+
+  // Adds a variable declaration that may be referenced in expressions checked
+  // with the resulting type checker.
+  //
   // This version replaces any existing variable declaration with the same name.
   virtual absl::Status AddOrReplaceVariable(const VariableDecl& decl) = 0;
 
@@ -101,6 +116,24 @@ class TypeCheckerBuilder {
   //
   // Note: only protobuf backed struct types are supported at this time.
   virtual absl::Status AddContextDeclaration(absl::string_view type) = 0;
+
+  // Declares struct type by fully qualified name as a context declaration.
+  //
+  // Adds a ProtoTypeMask (similar to a FieldMask) from the field paths that
+  // defines the visible fields for each type.
+  //
+  // Context declarations are a way to declare a group of variables based on the
+  // definition of a struct type. Each top level field of the struct that is
+  // also the first field name in a field path is declared as an individual
+  // variable of the field type.
+  //
+  // It is an error if the type contains a field that overlaps with another
+  // declared variable. It is an error if the input field paths is the empty
+  // set.
+  //
+  // Note: only protobuf backed struct types are supported at this time.
+  virtual absl::Status AddContextDeclarationWithTypeMask(
+      absl::string_view type, std::set<std::string> field_paths) = 0;
 
   // Adds a function declaration that may be referenced in expressions checked
   // with the resulting TypeChecker.

@@ -105,3 +105,9 @@ bazel_dep(
     name = "yaml-cpp",
     version = "0.9.0",
 )
+
+git_override(
+    module_name = "abseil-cpp",
+    remote = "https://github.com/abseil/abseil-cpp.git",
+    commit = "c7269872a5565c86ab8fafc6d8a26097c4775050",
+)

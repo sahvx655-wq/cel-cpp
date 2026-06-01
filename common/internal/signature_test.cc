@@ -14,6 +14,7 @@
 // limitations under the License.
 
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -42,82 +43,9 @@ google::protobuf::Arena* GetTestArena() {
   return &*arena;
 }
 
-void VerifyParsedMatchesType(const TypeSpec& parsed, const Type& original) {
-  switch (original.kind()) {
-    case TypeKind::kDyn:
-      EXPECT_TRUE(parsed.has_dyn());
-      break;
-    case TypeKind::kNull:
-      EXPECT_TRUE(parsed.has_null());
-      break;
-    case TypeKind::kBool:
-      EXPECT_EQ(parsed.primitive(), PrimitiveType::kBool);
-      break;
-    case TypeKind::kInt:
-      EXPECT_EQ(parsed.primitive(), PrimitiveType::kInt64);
-      break;
-    case TypeKind::kUint:
-      EXPECT_EQ(parsed.primitive(), PrimitiveType::kUint64);
-      break;
-    case TypeKind::kDouble:
-      EXPECT_EQ(parsed.primitive(), PrimitiveType::kDouble);
-      break;
-    case TypeKind::kString:
-      EXPECT_EQ(parsed.primitive(), PrimitiveType::kString);
-      break;
-    case TypeKind::kBytes:
-      EXPECT_EQ(parsed.primitive(), PrimitiveType::kBytes);
-      break;
-    case TypeKind::kAny:
-      EXPECT_EQ(parsed.well_known(), WellKnownTypeSpec::kAny);
-      break;
-    case TypeKind::kTimestamp:
-      EXPECT_EQ(parsed.well_known(), WellKnownTypeSpec::kTimestamp);
-      break;
-    case TypeKind::kDuration:
-      EXPECT_EQ(parsed.well_known(), WellKnownTypeSpec::kDuration);
-      break;
-    case TypeKind::kList:
-      EXPECT_TRUE(parsed.has_list_type());
-      if (!original.GetParameters().empty()) {
-        VerifyParsedMatchesType(parsed.list_type().elem_type(),
-                                original.GetParameters()[0]);
-      }
-      break;
-    case TypeKind::kMap:
-      EXPECT_TRUE(parsed.has_map_type());
-      if (!original.GetParameters().empty()) {
-        VerifyParsedMatchesType(parsed.map_type().key_type(),
-                                original.GetParameters()[0]);
-      }
-      if (original.GetParameters().size() > 1) {
-        VerifyParsedMatchesType(parsed.map_type().value_type(),
-                                original.GetParameters()[1]);
-      }
-      break;
-    case TypeKind::kBoolWrapper:
-    case TypeKind::kIntWrapper:
-    case TypeKind::kUintWrapper:
-    case TypeKind::kDoubleWrapper:
-    case TypeKind::kStringWrapper:
-    case TypeKind::kBytesWrapper:
-      EXPECT_TRUE(parsed.has_wrapper());
-      break;
-    case TypeKind::kType:
-      EXPECT_TRUE(parsed.has_type());
-      if (!original.GetParameters().empty()) {
-        VerifyParsedMatchesType(parsed.type(), original.GetParameters()[0]);
-      }
-      break;
-    case TypeKind::kTypeParam:
-      EXPECT_TRUE(parsed.has_type_param());
-      break;
-    default:
-      EXPECT_TRUE(parsed.has_abstract_type());
-      break;
-  }
+void VerifyParsedMatchesType(const TypeSpec& parsed, const TypeSpec& expected) {
+  EXPECT_EQ(parsed, expected);
 }
-
 void VerifyTypesEqual(const Type& lhs, const Type& rhs) {
   EXPECT_EQ(lhs.kind(), rhs.kind());
   if (lhs.kind() != rhs.kind()) return;
@@ -238,11 +166,11 @@ std::vector<TypeSignatureTestCase> GetTypeSignatureTestCases() {
 TEST(TypeSignatureTest, UnsupportedTypes) {
   EXPECT_THAT(common_internal::MakeTypeSignature(UnknownType{}),
               StatusIs(absl::StatusCode::kInvalidArgument,
-                       HasSubstr("Type kind: *unknown* is not supported")));
+                       HasSubstr("Unsupported Type kind: *unknown*")));
 
   EXPECT_THAT(common_internal::MakeTypeSignature(ErrorType{}),
               StatusIs(absl::StatusCode::kInvalidArgument,
-                       HasSubstr("Type kind: *error* is not supported")));
+                       HasSubstr("Unsupported type in signature: *error*")));
 }
 
 INSTANTIATE_TEST_SUITE_P(TypeIdTest, TypeSignatureTest,
@@ -260,7 +188,7 @@ TEST_P(TypeSignatureTest, ParseTypeCheck) {
 
 struct OverloadSignatureTestCase {
   std::string function_name = "hello";
-  std::vector<Type> args;
+  std::vector<TypeSpec> args;
   bool is_member = false;
   std::string expected_signature;
   std::string expected_error;
@@ -285,98 +213,109 @@ TEST_P(OverloadSignatureTest, OverloadSignature) {
 std::vector<OverloadSignatureTestCase> GetOverloadSignatureTestCases() {
   return {
       {
-          .args = {StringType{}},
+          .args = {TypeSpec(PrimitiveType::kString)},
           .expected_signature = "hello(string)",
       },
       {
-          .args = {IntType{}, UintType{}},
+          .args = {TypeSpec(PrimitiveType::kInt64),
+                   TypeSpec(PrimitiveType::kUint64)},
           .expected_signature = "hello(int,uint)",
       },
       {
-          .args = {ListType(GetTestArena(), StringType{})},
+          .args = {TypeSpec(ListTypeSpec(
+              std::make_unique<TypeSpec>(PrimitiveType::kString)))},
           .expected_signature = "hello(list<string>)",
       },
       {
-          .args = {ListType(GetTestArena(), TypeParamType("A"))},
+          .args = {TypeSpec(
+              ListTypeSpec(std::make_unique<TypeSpec>(ParamTypeSpec("A"))))},
           .expected_signature = "hello(list<~A>)",
       },
       {
-          .args = {MapType(GetTestArena(), IntType{}, DynType{})},
+          .args = {TypeSpec(
+              MapTypeSpec(std::make_unique<TypeSpec>(PrimitiveType::kInt64),
+                          std::make_unique<TypeSpec>(DynTypeSpec())))},
           .expected_signature = "hello(map<int,dyn>)",
       },
       {
-          .args = {MapType(GetTestArena(), TypeParamType("B"),
-                           TypeParamType("C"))},
+          .args = {TypeSpec(
+              MapTypeSpec(std::make_unique<TypeSpec>(ParamTypeSpec("B")),
+                          std::make_unique<TypeSpec>(ParamTypeSpec("C"))))},
           .expected_signature = "hello(map<~B,~C>)",
       },
       {
-          .args = {OpaqueType(
-              GetTestArena(), "bar",
-              {FunctionType(GetTestArena(), TypeParamType("D"), {})})},
+          .args = {TypeSpec(AbstractType(
+              "bar",
+              {TypeSpec(FunctionTypeSpec(
+                  std::make_unique<TypeSpec>(ParamTypeSpec("D")), {}))}))},
           .expected_signature = "hello(bar<function<~D>>)",
       },
       {
-          .args = {AnyType{}},
+          .args = {TypeSpec(WellKnownTypeSpec::kAny)},
           .expected_signature = "hello(any)",
       },
       {
-          .args = {DurationType{}},
+          .args = {TypeSpec(WellKnownTypeSpec::kDuration)},
           .expected_signature = "hello(duration)",
       },
       {
-          .args = {TimestampType{}},
+          .args = {TypeSpec(WellKnownTypeSpec::kTimestamp)},
           .expected_signature = "hello(timestamp)",
       },
       {
-          .args = {BoolWrapperType{}},
+          .args = {TypeSpec(PrimitiveTypeWrapper(PrimitiveType::kBool))},
           .expected_signature = "hello(bool_wrapper)",
       },
       {
-          .args = {IntWrapperType{}},
+          .args = {TypeSpec(PrimitiveTypeWrapper(PrimitiveType::kInt64))},
           .expected_signature = "hello(int_wrapper)",
       },
       {
-          .args = {UintWrapperType{}},
+          .args = {TypeSpec(PrimitiveTypeWrapper(PrimitiveType::kUint64))},
           .expected_signature = "hello(uint_wrapper)",
       },
       {
-          .args = {MessageType(
-              GetTestingDescriptorPool()->FindMessageTypeByName(
-                  "cel.expr.conformance.proto3.TestAllTypes"))},
+          .args = {TypeSpec(
+              AbstractType("cel.expr.conformance.proto3.TestAllTypes", {}))},
           .expected_signature =
               "hello(cel.expr.conformance.proto3.TestAllTypes)",
       },
       {
-          .args = {StringType{}},
+          .args = {TypeSpec(PrimitiveType::kString)},
           .is_member = true,
           .expected_signature = "string.hello()",
       },
       {
-          .args = {StringType{}, ListType(GetTestArena(), BoolType{})},
+          .args = {TypeSpec(PrimitiveType::kString),
+                   TypeSpec(ListTypeSpec(
+                       std::make_unique<TypeSpec>(PrimitiveType::kBool)))},
           .is_member = true,
           .expected_signature = "string.hello(list<bool>)",
       },
       {
-          .args = {StringType{}, BoolType{}, DynType{}},
+          .args = {TypeSpec(PrimitiveType::kString),
+                   TypeSpec(PrimitiveType::kBool), TypeSpec(DynTypeSpec())},
           .is_member = true,
           .expected_signature = "string.hello(bool,dyn)",
       },
       {
           .function_name = "hello",
-          .args = {OpaqueType(GetTestArena(), "bar",
-                              {TypeParamType("dummy.type")})},
+          .args = {TypeSpec(
+              AbstractType("bar", {TypeSpec(ParamTypeSpec("dummy.type"))}))},
           .is_member = true,
           .expected_signature = R"(bar<~dummy\.type>.hello())",
       },
       {
           .function_name = "inspect",
-          .args = {Type(TypeType(GetTestArena(), StringType{}))},
+          .args = {TypeSpec(
+              std::make_unique<TypeSpec>(PrimitiveType::kString))},
           .expected_signature = "inspect(type<string>)",
       },
       {
           .function_name = R"(h.(e),l<l>\o)",
-          .args = {StringType{},
-                   ListType(GetTestArena(), TypeParamType(R"(a,b.<C>.(d)\e)"))},
+          .args = {TypeSpec(PrimitiveType::kString),
+                   TypeSpec(ListTypeSpec(std::make_unique<TypeSpec>(
+                       ParamTypeSpec(R"(a,b.<C>.(d)\e)"))))},
           .is_member = true,
           .expected_signature =
               R"(string.h\.\(e\)\,l\<l\>\\o(list<~a\,b\.\<C\>\.\(d\)\\e>))",
@@ -385,7 +324,8 @@ std::vector<OverloadSignatureTestCase> GetOverloadSignatureTestCases() {
 }
 
 TEST(OverloadSignatureTest, MemberFunctionNoReceiverError) {
-  auto signature = common_internal::MakeOverloadSignature("hello", {}, true);
+  auto signature = common_internal::MakeOverloadSignature(
+      "hello", std::vector<TypeSpec>{}, true);
   EXPECT_THAT(signature,
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("Member function with no receiver")));
@@ -700,5 +640,19 @@ TEST(ParseSignatureTest, EmptyOrWhitespaceErrors) {
                        HasSubstr("Empty type signature")));
 }
 
+TEST(OverloadSignatureTest, TypeArgumentArray) {
+  std::vector<Type> args;
+  args.push_back(Type(IntType()));
+  args.push_back(Type(StringType()));
+  args.push_back(Type(ListType(GetTestArena(), IntType())));
+  args.push_back(
+      Type(MessageType(GetTestingDescriptorPool()->FindMessageTypeByName(
+          "cel.expr.conformance.proto3.TestAllTypes"))));
+  args.push_back(Type(OpaqueType(GetTestArena(), "Foo", {TypeParamType("T")})));
+  ASSERT_OK_AND_ASSIGN(auto sig, MakeOverloadSignature("foo", args, false));
+  EXPECT_EQ(sig,
+            "foo(int,string,list<int>,cel.expr.conformance.proto3.TestAllTypes,"
+            "Foo<~T>)");
+}
 }  // namespace
 }  // namespace cel::common_internal
